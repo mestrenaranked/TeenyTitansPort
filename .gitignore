@@ -1,0 +1,11 @@
+# Arquivos do jogo original (direitos da Cartoon Network/Turner) - nunca commitar
+*.apk
+*.xapk
+*.obb
+*.so
+*.dex
+
+# Tudo que os scripts geram ou baixam
+work/
+ferramentas/
+__pycache__/

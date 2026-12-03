@@ -36,9 +36,14 @@ A classe `PauseScreen` tem um menu de debug completo, e os botões já estão no
 
 > Isso foi deduzido do código, ainda não testamos no aparelho.
 
+> **Achado principal (02/12/2026):** só o gesto não basta. Os 4 grupos `Debug` da pausa têm o componente `DebugEditorOnly`, cujo `Awake` no build final só faz `Destroy(gameObject)`, sem condição (o `#if UNITY_EDITOR` foi compilado fora). O patch `--sem-editor-only` é **obrigatório** para o menu aparecer.
+>
+> **Receita testada no BlueStacks (v7a), menu aberto com 1 toque:** `--gesto1 --sempre-visivel --sem-editor-only`. O botão `DEBUG` aparece no canto inferior esquerdo e o toque no canto inferior direito mostra todos os botões de debug.
+
 ### Patches (arm64-v8a, `libil2cpp.so`)
 | Patch | RVA | Original | Novo | Efeito |
 |---|---|---|---|---|
+| `--sem-editor-only` | `0xE8B320` | `f44fbea9` `stp x20,x19,...` | `c0035fd6` `ret` | `DebugEditorOnly.Awake` não destrói mais os objetos de debug (não testado em arm64) |
 | `--gesto1` | `0xC9AF80` | `1f290071` `cmp w8,#10` | `1f050071` `cmp w8,#1` | O gesto abre com 1 toque |
 | `--sempre-visivel` | `0xC9B148`, `0xC9B204` | `61020012` `and w1,w19,#1` | `21008052` `mov w1,#1` | `ShowPauseDebugButtons` sempre mostra os grupos `Debug` |
 
@@ -46,7 +51,53 @@ A classe `PauseScreen` tem um menu de debug completo, e os botões já estão no
 python tools\patch_debug.py work\jogo_completo\lib\arm64-v8a\libil2cpp.so --gesto1
 ```
 
-O script confere os bytes originais antes de gravar e cria um backup `.orig`. Use `--reverter` para desfazer. A versão `armeabi-v7a` ainda não tem patch: remova essa pasta do APK ou faça o patch equivalente.
+O script confere os bytes originais antes de gravar e cria um backup `.orig`. Use `--reverter` para desfazer. Ele detecta sozinho se a lib é arm64 ou v7a.
+
+**armeabi-v7a** (modo ARM; `PauseScreen.Update` em `0x61B22C`, `ShowPauseDebugButtons` em `0x61B60C`):
+| Patch | Offset | Original | Novo |
+|---|---|---|---|
+| `--gesto1` | `0x61B3E4` | `0a0050e3` `cmp r0,#10` | `010050e3` `cmp r0,#1` |
+| `--sempre-visivel` | `0x61B6A8`, `0x61B778` | `0810a0e1` `mov r1,r8` | `0110a0e3` `mov r1,#1` |
+| `--sem-editor-only` | `0x861434` | `104c2de9` `push {r4,sl,fp,lr}` | `1eff2fe1` `bx lr` |
+| `--awake-debug` (diagnóstico) | `0x6188F4`, `0x6188FC` | `0060d0e5` / `0060a0e3` | `0160a0e3` `mov r6,#1` |
+
+O `--awake-debug` liga os grupos já no `Awake`. Ele serviu para descobrir o problema e não é necessário na receita final.
+
+### Remontar o APK
+```powershell
+python tools\montar_apk.py Teen-Titans-GO-Figure-v1-1-10.apk work\jogo_completo\lib\arm64-v8a\libil2cpp.so
+```
+Gera `work\ttgf_mod.apk`: tira a assinatura antiga e as outras ABIs, troca a `libil2cpp.so`, faz zipalign e assina com uma chave de teste (`work\debug.keystore`). Usa o build-tools do Android SDK e o JBR do Android Studio. Como a assinatura muda, é preciso desinstalar o jogo original antes de instalar.
+
+### Emulador do Android Studio (x86_64) não roda o jogo
+Testado em 01/12/2026 (emulador 37.3):
+- **API 30, arm64 traduzido:** abre o splash e o Unity morre com `Using memoryadresses from more that 16GB of memory` e crash no `libunity.so`.
+- **API 30, armeabi-v7a (`--abi armeabi-v7a`):** SIGABRT `FORTIFY: read: count ... > SSIZE_MAX` dentro do `libndk_translation`.
+- **API 37:** o emulador nem terminou de ligar nesse PC.
+
+O APK modado instala e abre normalmente. O problema é a tradução de ARM do emulador.
+
+### BlueStacks 5 roda o jogo (testado em 02/12/2026)
+A instância padrão `Nougat32` (Android 7.1, 32 bits, Houdini `libnb.so`) roda o jogo completo com o build `--abi armeabi-v7a`.
+1. Em `C:\ProgramData\BlueStacks_nxt\bluestacks.conf`, troque `bst.enable_adb_access="0"` por `"1"` com o BlueStacks fechado.
+2. `adb connect 127.0.0.1:5555`, `adb install work\ttgf_mod_v7a.apk` e `adb push` do OBB para `/sdcard/Android/obb/com.turner.ttgfigures2/`.
+3. O `adb shell screencap` funciona (fica preto só durante os vídeos). `adb shell input tap` conta como toque para o `Input.GetMouseButtonDown`.
+
+**Resultado do teste do gesto** (pausa da batalha do tutorial, toque em `705,1265` numa tela de 720x1280):
+- O código do gesto roda: o log mostra `Tapped in Corner. Incrementing debug press count to 1` vindo de `PauseScreen:Update()`.
+- Com `--gesto1`, a contagem volta a 1 a cada toque e não aparece o log de reset por tempo. Ou seja, o toggle de `isDebugVisible` é executado já no primeiro toque.
+- **Mesmo com `--sempre-visivel`, nenhum botão de debug aparece**, nem na pausa da batalha nem na **pausa da cidade** (aberta com BACK, a que tem o botão de casa). Nas duas, o log mostra o gesto sendo registrado.
+- Cliques nos lugares onde o `DebugToggleBtn` (~100,1207) e o `MoreMoneyButton` (~600,170) deveriam estar também não fazem nada.
+
+**O que o export do AssetRipper mostrou** (`work\projeto_unity`):
+- Há duas variantes: `Resources/prefabs/gui/PauseScreen.prefab` (cidade) e `PauseScreenBattle.prefab` (batalha). Cada cena de cidade (`City_*.unity`) e a `Battle.unity` têm a própria instância.
+- **Cidade:** as referências estão todas ligadas no build final. `debugToggleBtn` aponta para `DebugToggleBtn` (canto inferior esquerdo, +40,+29) e `debugButtonGroups` tem 4 objetos `Debug`, um em cada âncora de canto, com `MoreMoneyButton`, `UnlockAllFigures` etc. `debugToggleButton` e `debugButtonsGroup` estão vazios, mas o código já trata esse caso.
+- **Batalha:** só o `debugToggleButton` está ligado. Os grupos e os botões de debug estão vazios, então nessa tela nunca vai aparecer o menu completo.
+- Tudo está ativo no prefab, na layer 5 (igual ao botão Play) e usa o sprite 338 (`menu_battlepause_button_pink`) do `GUISpriteCollection`, que existe no atlas @1x/@2x/@4x.
+- `Awake`, `OnEnable`, `RefreshButtons` e `HandleActiveTutorialChanged` não escondem esses objetos (só o `Awake` aplica o estado inicial).
+- **Causa encontrada:** cada grupo `Debug` tem o componente `DebugEditorOnly` (32 usos na cena de Jump City), e o `Awake` dele destrói o objeto. Com `--sem-editor-only`, o menu aparece (veja a receita no topo da seção).
+- Como o patch desliga o `DebugEditorOnly` no jogo inteiro, outros objetos de debug de outras telas também podem passar a aparecer.
+- Testei o "+200 Coins", mas não confirmei o efeito porque a tela da cidade não mostra as moedas. Os botões do menu ainda precisam ser testados um por um.
 
 ### Outras funções interessantes
 | Função | RVA |
@@ -72,7 +123,10 @@ Mostra o ARM64 da função a partir do RVA, com os nomes dos métodos chamados (
 - O OBB só tem assets do Unity e 4 MP4, sem executáveis.
 
 ## Próximos passos
-- [ ] Testar o gesto no aparelho
-- [ ] Remontar o APK: zipalign + apksigner (precisa de JDK e Android build-tools)
-- [ ] Patch equivalente para armeabi-v7a
+- [x] Testar o gesto (BlueStacks): o contador e o toggle funcionam
+- [x] Descobrir por que os botões de debug não aparecem: o `DebugEditorOnly` destruía os objetos (`--sem-editor-only`)
+- [ ] Testar cada botão do menu de debug e confirmar o efeito
+- [ ] Testar a receita em arm64 num aparelho real
+- [x] Remontar o APK: zipalign + apksigner (`tools\montar_apk.py`)
+- [x] Patch equivalente para armeabi-v7a
 - [ ] Mapear `CharacterDatabase` e os status das figuras para mods de balanceamento

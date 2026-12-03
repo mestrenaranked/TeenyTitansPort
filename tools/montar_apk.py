@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / 'work'
+JOGO = WORK / 'jogo_completo'
 ABIS = ('arm64-v8a', 'armeabi-v7a')
 SIG = re.compile(r'^META-INF/([^/]+\.(SF|RSA|DSA|EC)|MANIFEST\.MF)$', re.I)
 KS_PASS = 'android'
@@ -78,7 +79,15 @@ def main():
             zi = zipfile.ZipInfo(name, info.date_time)
             zi.compress_type = info.compress_type
             zi.external_attr = info.external_attr
-            dst.writestr(zi, lib_bytes if name == lib_name else src.read(name))
+            editado = JOGO / name
+            if name == lib_name:
+                conteudo = lib_bytes
+            elif name.startswith('assets/') and editado.with_name(editado.name + '.orig').exists():
+                conteudo = editado.read_bytes()  # arquivo de dados editado (ex.: globalgamemanagers)
+                print(f'trocado: {name}')
+            else:
+                conteudo = src.read(name)
+            dst.writestr(zi, conteudo)
             kept += 1
     print(f'{kept} entradas copiadas, {skipped} removidas (assinatura antiga + outras ABIs), lib: {lib_name}')
 

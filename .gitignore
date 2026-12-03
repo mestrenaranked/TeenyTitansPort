@@ -9,3 +9,6 @@
 work/
 ferramentas/
 __pycache__/
+
+# Imagens geradas pelos scripts dos mods (derivadas de assets do jogo)
+mods/**/*.png

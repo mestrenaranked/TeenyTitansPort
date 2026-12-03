@@ -99,6 +99,61 @@ A instância padrão `Nougat32` (Android 7.1, 32 bits, Houdini `libnb.so`) roda 
 - Como o patch desliga o `DebugEditorOnly` no jogo inteiro, outros objetos de debug de outras telas também podem passar a aparecer.
 - Testei o "+200 Coins", mas não confirmei o efeito porque a tela da cidade não mostra as moedas. Os botões do menu ainda precisam ser testados um por um.
 
+## Personagens (dados editáveis)
+Cada personagem é um `CharacterDefinition` (ScriptableObject) com nome, `uid`, classe, raridade, facção, status, habilidades (`_abilitySlots`), retrato, prefab de batalha (`_battleCharacterPath`), figura da loja etc. Todos ficam listados em `Resources/data/characters/AllCharacters.asset` (`CharacterDatabase`). São 103: 100 normais, 2 secretos (Mr. Chibi, The Hooded Hood) e **Shadow Fig** (uid 82), que vem desativado.
+
+No build, cada objeto fica num arquivo serializado do OBB (`assets/bin/Data/<hash>`). O Shadow Fig, por exemplo, está em `468eed953267c4757b80d29d9cb9af53`.
+
+```powershell
+python tools\personagem.py listar                       # uid, flags (Ativo/Batalha/Secreto) e nome
+python tools\personagem.py ver "Shadow Fig"
+python tools\personagem.py editar "Shadow Fig" --ativo 1 --batalha 1
+python tools\idioma.py definir PT MINHA_CHAVE "NOME NA TELA"     # PT e EN, sheet NPCS_FIGS
+python tools\personagem.py editar "Shadow Fig" --nome "Novo Nome" --chave-nome MINHA_CHAVE `
+    --chave-wiki WIKI_MINHA_CHAVE --classe 4 --vida 28 --ataque 13 --sorte 2 --esquiva 6
+python tools\montar_obb.py 33709-...-cache\com.turner.ttgfigures2\main.198.com.turner.ttgfigures2.obb
+adb push work\main.198.com.turner.ttgfigures2.obb /sdcard/Android/obb/com.turner.ttgfigures2/
+```
+- O `unityfile.py` lê e regrava um SerializedFile (formato 17, sem type tree): recalcula `byteStart`/`byteSize` dos objetos e o tamanho do arquivo. Com isso dá para trocar objetos por versões de **tamanho diferente**. Ler e regravar sem mudança devolve o arquivo idêntico byte a byte (testado).
+- O `personagem.py` acha os `CharacterDefinition` pelo `m_Script` (pathID `0x500`) e lê os campos na ordem do dump, até `_shopDescriptionKey`. O resto do objeto é copiado sem mudança. Os bools ocupam 4 bytes cada. Ele cria um `.orig` na primeira edição. Os 103 personagens ficam idênticos quando reescritos sem mudança.
+- **O nome que aparece na tela vem da chave** (`_characterNameKey`, por exemplo `ROBIN`), procurada nos arquivos de idioma `<entries><entry name="CHAVE">TEXTO</entry>`. O arquivo PT é `a2172435…` e o EN é `0c5683ab…`. Chave vazia ou inexistente aparece como `#!##!#`. O `_characterName` é só o nome interno. O texto do Wiki vem de `_libraryDescriptionKey` (`--chave-wiki`).
+- Status no jogo: vida = `_baseHitPoints` (13–28), **dano = `_baseAttackOffset`** (8–14; o `_baseAttack` é 0 em quase todos), sorte = `_baseLuck` (0–16), esquiva = `_baseDodge` (0–18). Os tetos (`max*`) são iguais para todos: 120/25/50/30/30. Classes: 0 Cute, 1 DarkArts, 2 Super, 3 Tech, 4 MartialArts, 5 Beast, 6 None.
+- O `montar_obb.py` troca no OBB os arquivos que têm `.orig`, mantém a compressão de cada entrada e roda o **`zipalign -f 4`**. Sem o alinhamento, o Unity trava no splash sem nenhum log.
+
+**Teste do Shadow Fig (02/12/2026, BlueStacks):** o jogo carrega com o OBB editado. Depois do "Unlock All Figures" do menu de debug, o Wiki de Bonecos mostra **103/103** (antes eram 102 ativos), e o Shadow Fig aparece como **#103**, com retrato "?". Como é um personagem inacabado, o nome e a descrição saem como `#!##!#` (sem chave de tradução) e não há figura da loja. A batalha com ele ainda não foi testada.
+
+**Primeiro personagem "nosso": Capitão América (02/12/2026, BlueStacks).** É o slot do Shadow Fig (uid 82, #103) com nome, chave `CAPITAO_AMERICA`, descrição `WIKI_CAPITAO_AMERICA` (PT e EN), classe MartialArts, vida 28, dano 13, esquiva 6, sorte 2 e tetos normais (120/25). No jogo, o Wiki mostra "CAPITÃO AMÉRICA #103 · Artes Marciais" com a descrição nova, e a ficha no nível 10 mostra **vida 48, ataque 19, 9, 8**, contra 30/12/15/12 do Robin no mesmo nível.
+- Ele ainda usa o `_levelTable` do Shadow Fig, que é diferente do Robin. Por isso a vida cresce bem mais por nível. Se ficar forte demais, dá para apontar para a tabela de outro personagem.
+- O retrato continua sendo o "?" (`icon_shadowcharacter`). Com `--figura-loja Prefabs/Characters/Shop/Robin`, a ficha mostra a figura 3D do Robin.
+- **Batalha testada (02/12/2026):** taxista → Batalhar, com o Capitão sozinho contra Hera Venenosa e outro inimigo, ambos nível 4. Ele entra como a silhueta preta do `Robin_Shadow` (prefab usado **só** por esse slot), usa os 3 golpes do Robin (Heroic Pose, Birdarang, Staff Slam), causa e recebe dano normalmente, e a batalha termina com recompensa (moedas 220 → 280). Na primeira tentativa o jogo fechou por falta de memória de vídeo (`Could not allocate memory ... MemoryLabel: Texture`, BlueStacks com 4 GB). Depois de reabrir o jogo, funcionou.
+- O `personagem.py` agora também lê e edita habilidades, retrato e caminhos de modelo (`--modelo-batalha`, `--figura-loja`, `--retrato`, `--retrato-id`).
+
+**Retrato e modelo próprios (03/12/2026, BlueStacks)**, tudo em `mods/capitao_america/`:
+- **Retrato:** o `desenhar_retrato.py` gera um card (fundo azul, borda vermelha, escudo e o selo de Artes Marciais tirado do atlas). O `tools/retrato.py` cola essa imagem por cima do sprite `icon_shadowcharacter` nos atlas da interface @1x (`dce0d66a…`) e @2x (`a0df761d…`). As texturas são **ETC2 RGBA8** (formato 47), e o script recodifica só os blocos 4×4 alterados com o `etcpak`. O retrato aparece na coleção, na equipe e no HUD da batalha. O atlas @4x não foi encontrado com esse nome no build e não é usado em 720p.
+- **Modelo:** o `recolorir.py` troca a paleta da textura do Robin (camisa azul com estrela, verde → vermelho, amarelo → branco, capa → azul-marinho). O `aplicar_modelo.py` cria dois **arquivos novos** no `Data` (`ca9a0a3e…01`, a textura, e `ca9a0a3e…02`, o material copiado do Robin apontando para ela) e troca no prefab `Robin_Shadow` a referência externa `ShadowEnemy_Mat` pelo material novo. Funciona porque **os arquivos do build se referenciam pelo nome**. O `montar_obb.py` adiciona os arquivos listados em `work/jogo_completo/novos.txt`, e o `montar_apk.py` agora também troca arquivos de `assets/` editados que ficam no APK.
+- **Limitação:** o `Robin_Shadow` não tem as peças de olhos e boca, então o modelo fica **sem rosto**. Tentei substituir o prefab inteiro por uma cópia do `Robin` (com rosto) e ajustar o pathID no `ResourceManager` do `globalgamemanagers` (38 → 63). O prefab carrega, mas o `BattleController.Start` dá `NullReferenceException` e a batalha trava. Fica para investigar.
+- Dependências: `pip install pillow texture2ddecoder etcpak`.
+
+## Golpes (dados editáveis)
+Os 339 golpes (`AbilityData`) ficam todos no arquivo `a5590936…` (m_Script pathID 1000). O `tools/golpe.py` lê e reescreve 334 deles (os 5 canalizados não são suportados), com round-trip idêntico. Comandos: `listar`, `ver`, `copiar <origem> <destino>` (copia tudo e mantém o uid do destino) e `editar` com qualquer campo. Os nomes e descrições ficam na planilha de idioma `ABILS_CHIPS_ACHVS_LDBS` (`idioma.py` com `PT_GOLPES`/`EN_GOLPES`). 37 golpes não são usados por nenhum personagem, como os do "Robin Multiverse" (170–172), e podem ser reaproveitados.
+
+**Como os campos viram efeito** (lido do `AbilityScript.ProcessStatusEffect`):
+- `TeamStatBuff(meter, statType = intValue2, bônus = intValue1 (calculado), multiplicador = floatValue1, removeOnlyOnDurationElapsed = boolValue1, duração)`. Com `bool1 = 1`, ele ignora o "some no próximo golpe" e fica até a duração zerar.
+- `AmplifyDamage(meter, duração, multiplicador de dano recebido = floatValue2, partícula = str1/str2)`.
+- A duração vem do `rangedFloatValue1` (a tartaruga da Vixen usa 10–20). **Testado:** com `rf1 = 12`, o buff do Avante! ficou ativo por ~11 s.
+- Efeito secundário (`status2` + `s2_*`): o `StatusEffectData` tem `duration = floatValue1` e `statType = intValue2`.
+
+**Golpes do Capitão** (`mods/capitao_america/aplicar_golpes.py`):
+| Slot | Golpe | Base | Mudanças | Teste (03/12/2026) |
+|---|---|---|---|---|
+| 1 (22) | Escudo Erguido (172) | Spirit of Turtle (Vixen) | alvo Self, anim "heroic pose" | `AmplifyDamage` aplicado. Contra a Hera Venenosa ele cai em ~1 s (o `HealBuffBlocker` dela remove buffs). Contra Supergirl/Jessica ele ficou ativo **7,3 s, até a batalha acabar**, sem expirar antes. O fim natural (10–20 s) e a redução de dano não foram medidos: o raio da Jessica dá 1 de dano por tique, o mínimo, antes e depois |
+| 2 (49) | Arremesso de Escudo (170) | Birdarang | alvo **todos os inimigos** (`target_count 2`, dano direto) | **Funciona**: um arremesso causou 9 em Jessica Cruz (em campo) e 8 em Supergirl (reserva). O jogo divide o dano e mostra "8+9" no botão. Com dano Splash só o alvo era atingido |
+| 3 (93) | Avante! (171) | Heroic Pose | +ataque com duração de 12 s (`bool1 = 1`, `rf1 = 12`) e `ActionMeterSpeedModifier` secundário (valores do Dance!) | **Funciona**: buff de dano e barra acelerada juntos, buff ativo por ~11 s |
+
+Os ícones ainda são os das bases (tartaruga, birdarang, pose). A ficha da coleção mostra a figura como silhueta preta depois da troca de material. A figura de loja provavelmente reaproveita o material do `Robin_Shadow`.
+
+De quebra, confirmei dois botões do menu de debug: "Unlock All Figures" (`CityController.AcquireAllCharacters`) e "+200 Coins" (o HUD foi para 220).
+
 ### Outras funções interessantes
 | Função | RVA |
 |---|---|
@@ -129,4 +184,9 @@ Mostra o ARM64 da função a partir do RVA, com os nomes dos métodos chamados (
 - [ ] Testar a receita em arm64 num aparelho real
 - [x] Remontar o APK: zipalign + apksigner (`tools\montar_apk.py`)
 - [x] Patch equivalente para armeabi-v7a
-- [ ] Mapear `CharacterDatabase` e os status das figuras para mods de balanceamento
+- [x] Mapear `CharacterDatabase` e editar personagens no OBB (`tools\personagem.py`, `tools\montar_obb.py`)
+- [x] Editar nome, descrição, classe e status (`tools\unityfile.py`, `tools\idioma.py`, `tools\personagem.py`)
+- [ ] Testar o Capitão América (slot 82) em batalha
+- [ ] Retrato próprio (sprite no atlas da UI) e figura 3D
+- [ ] Editar habilidades (`_abilitySlots`) e `_levelTable`
+- [ ] Clonar um personagem com `uid` novo e incluir no `AllCharacters`
